@@ -1,0 +1,20 @@
+# https://taskfile.dev
+
+version: '3'
+
+tasks:
+  test:
+    desc: Run the tests against a fake rex
+    cmds:
+      - tests/run.sh
+
+  lint:
+    desc: Lint the shell scripts
+    cmds:
+      - mise exec shellcheck@latest -- shellcheck bin/rex-tab-sync tests/run.sh tests/fake-rex
+
+  check:
+    desc: Lint and test
+    cmds:
+      - task: lint
+      - task: test

@@ -1,0 +1,270 @@
+#!/bin/sh
+# rex-tab-sync: keeps a coding agent's session name and its Rex tab's label the same, both ways.
+#
+# The core is `rex-tab-sync sync`: given an agent's session and its current name, it compares them with the tab's label
+# and the last name it synced for that session, renames the tab if the session's name changed, and prints the tab's
+# label if the tab was renamed, for the agent to adopt. Each agent gets an adapter that calls it from the agent's own
+# hooks or plugins; Claude Code's is `rex-tab-sync hook claude`. See README.md for the rules and limits.
+set -u
+
+VERSION=0.1.0
+PROG=rex-tab-sync
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/rex-tab-sync
+CLAUDE_SETTINGS=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json
+# State for sessions not seen for this many days is removed when a session starts.
+PRUNE_DAYS=30
+TAB=$(printf '\t')
+
+usage() {
+  cat <<EOF
+$PROG $VERSION: keep coding-agent session names and Rex tab labels in sync
+
+Usage:
+  $PROG install AGENT               add AGENT's hooks (agents: claude)
+  $PROG uninstall AGENT [--purge]   remove them (--purge also deletes the sync state)
+  $PROG status                      show the installed hooks and this pane's tab and sessions
+  $PROG sync --agent AGENT --session ID [--name NAME]
+                                    sync one session with its tab; prints a name for the session to take, if any
+  $PROG hook AGENT                  run by AGENT's hooks; reads the hook's input on stdin
+  $PROG --version
+
+Run inside a Rex pane (REX_BLOCK set). State: $STATE_DIR
+EOF
+}
+
+die() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  exit 1
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# An agent or session ID names a state file, so it may not be a path.
+valid_id() {
+  case $1 in "" | .* | */* | *"$TAB"*) return 1 ;; esac
+}
+
+# This script's absolute path, for the hooks to run.
+self() {
+  dir=$(cd "$(dirname "$0")" && pwd -P) || die "can't resolve the script's path"
+  printf '%s/%s' "$dir" "$(basename "$0")"
+}
+
+# Sets $window and $label to the tab (Rex window) that holds $REX_BLOCK.
+read_tab() {
+  window=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.block.window_id // empty') || return 1
+  [ -n "$window" ] || return 1
+  label=$(rex session inspect "$REX_BLOCK" --json 2>/dev/null |
+    jq -r --arg w "$window" '.windows[] | select(.window_id == $w) | .label // empty') || return 1
+}
+
+# ---- sync ------------------------------------------------------------------------------------------------------------
+
+# sync AGENT SESSION NAME: the agent-agnostic core. Prints the name the session should take, if the tab was renamed.
+# Never fails: outside Rex, or if Rex can't be read, it does nothing.
+sync() {
+  agent=$1 sid=$2 name=$3
+  [ -n "${REX_BLOCK:-}" ] && have rex && have jq || return 0
+  valid_id "$agent" && valid_id "$sid" || return 0
+  read_tab || return 0
+
+  state=$STATE_DIR/$agent/$sid
+  last_window=$(sed -n 1p "$state" 2>/dev/null)
+  last_name=$(sed -n 2p "$state" 2>/dev/null)
+
+  if [ "$window" != "$last_window" ]; then
+    # First time in this tab (new session, resume, or the pane moved tabs). A named session names the tab; an unnamed
+    # one only records the label, so Rex's default labels never become session names.
+    if [ -n "$name" ] && [ "$name" != "$label" ]; then
+      rename_tab "$name"
+    else
+      save "${name:-$label}"
+    fi
+  elif [ -n "$label" ] && [ "$label" != "$last_name" ]; then
+    # The tab was renamed since the last sync. It wins if both were.
+    [ "$label" = "$name" ] || printf '%s\n' "$label"
+    save "$label"
+  elif [ -n "$name" ] && [ "$name" != "$label" ]; then
+    # The session was renamed since the last sync.
+    rename_tab "$name"
+  fi
+  return 0
+}
+
+save() {
+  mkdir -p "${state%/*}" && printf '%s\n%s\n' "$window" "$1" >"$state.tmp" && mv "$state.tmp" "$state"
+}
+
+rename_tab() {
+  rex window rename "$window" "$1" >/dev/null 2>&1 && save "$1"
+}
+
+prune() {
+  find "$STATE_DIR" -type f -mtime +"$PRUNE_DAYS" -exec rm -f {} + 2>/dev/null
+}
+
+cmd_sync() {
+  agent='' sid='' name=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --agent) agent=${2-} && shift ;;
+      --session) sid=${2-} && shift ;;
+      --name) name=${2-} && shift ;;
+      *) die "unknown option: $1" ;;
+    esac
+    shift
+  done
+  valid_id "$agent" || die "--agent is missing or not a plain name"
+  valid_id "$sid" || die "--session is missing or not a plain ID"
+  sync "$agent" "$sid" "$name"
+}
+
+# ---- Claude Code adapter ---------------------------------------------------------------------------------------------
+#
+# Hooks: SessionStart and UserPromptSubmit. Both get the session's custom title as `session_title` (absent when it has
+# none: an AI-generated title doesn't count) and both can set it with `hookSpecificOutput.sessionTitle`. No hook fires on
+# /rename or can run at any other time, so each direction waits for the next prompt.
+
+claude_hook() {
+  have jq || exit 0
+  # Joined with the unit separator, not a tab: IFS treats tabs as whitespace and would merge an empty field (a prompt
+  # has no `source`) into the next one.
+  fields=$(jq -r '[.hook_event_name, .session_id, .source, .session_title]
+    | map(. // "" | tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' 2>/dev/null) || exit 0
+  IFS=$(printf '\037') read -r event sid source title <<EOF
+$fields
+EOF
+  if [ "$event" = SessionStart ]; then
+    prune
+    # After /clear the session is new and Claude Code ignores sessionTitle; its first prompt syncs it.
+    [ "$source" = clear ] && exit 0
+  fi
+  adopt=$(sync claude "$sid" "$title")
+  [ -n "$adopt" ] || exit 0
+  jq -cn --arg e "$event" --arg t "$adopt" '{hookSpecificOutput: {hookEventName: $e, sessionTitle: $t}}'
+}
+
+CLAUDE_EVENTS='["SessionStart", "UserPromptSubmit"]'
+# `ours` matches this tool's Claude hook wherever the script lives; `drop` removes matching hooks and any group or event
+# left empty.
+CLAUDE_JQ='
+  def ours: (.command? // "") | test("rex-tab-sync\"? hook claude$");
+  def drop(f): if .hooks then
+      .hooks |= (map_values(map(.hooks |= map(select(f | not))) | map(select(.hooks | length > 0)))
+        | with_entries(select(.value | length > 0)))
+    else . end;
+'
+
+# Applies a jq program to Claude's settings.json and writes it only if it changed (keeping its mode). Returns 1 if
+# nothing changed.
+claude_edit_settings() {
+  have jq || die "jq is required"
+  mkdir -p "$(dirname "$CLAUDE_SETTINGS")" || die "can't create $(dirname "$CLAUDE_SETTINGS")"
+  [ -s "$CLAUDE_SETTINGS" ] || printf '{}\n' >"$CLAUDE_SETTINGS"
+  tmp=$(mktemp) || die "mktemp failed"
+  trap 'rm -f "$tmp"' EXIT
+  jq --arg cmd "${cmd:-}" --argjson events "$CLAUDE_EVENTS" "$CLAUDE_JQ $1" "$CLAUDE_SETTINGS" >"$tmp" ||
+    die "couldn't update $CLAUDE_SETTINGS (is it valid JSON?)"
+  cmp -s "$tmp" "$CLAUDE_SETTINGS" && return 1
+  cat "$tmp" >"$CLAUDE_SETTINGS"
+}
+
+claude_install() {
+  cmd=$(printf '"%s" hook claude' "$(self)")
+  # Replace copies installed from another path, then add any missing.
+  # shellcheck disable=SC2016 # jq variables, not shell
+  if claude_edit_settings '
+    drop(ours and .command != $cmd)
+    | reduce $events[] as $e (.;
+        if any(.hooks[$e][]?.hooks[]?; .command == $cmd) then .
+        else .hooks[$e] += [{hooks: [{type: "command", command: $cmd, timeout: 5}]}] end)'; then
+    echo "Added the Claude Code hooks to $CLAUDE_SETTINGS. Restart running sessions to use them."
+  else
+    echo "Claude Code hooks already installed in $CLAUDE_SETTINGS."
+  fi
+}
+
+claude_uninstall() {
+  if [ -f "$CLAUDE_SETTINGS" ] && claude_edit_settings 'drop(ours)'; then
+    echo "Removed the Claude Code hooks from $CLAUDE_SETTINGS."
+  else
+    echo "No Claude Code hooks to remove in $CLAUDE_SETTINGS."
+  fi
+}
+
+claude_status() {
+  hooks=
+  if have jq && [ -f "$CLAUDE_SETTINGS" ]; then
+    hooks=$(jq -r "$CLAUDE_JQ"' [.hooks // {} | to_entries[] | select(any(.value[]?.hooks[]?; ours)) | .key]
+      | join(", ")' "$CLAUDE_SETTINGS" 2>/dev/null)
+  fi
+  echo "claude:  ${hooks:-not installed} ($CLAUDE_SETTINGS)"
+}
+
+# ---- commands --------------------------------------------------------------------------------------------------------
+
+AGENTS=claude
+
+agent_arg() {
+  case ${1:-} in
+    claude) ;;
+    "") die "name an agent: $AGENTS" ;;
+    *) die "no adapter for '$1' (agents: $AGENTS)" ;;
+  esac
+}
+
+cmd_install() {
+  agent_arg "${1:-}"
+  "${1}_install"
+  have rex || echo "Note: rex isn't on PATH, so the hooks do nothing until it is."
+}
+
+cmd_uninstall() {
+  agent_arg "${1:-}"
+  agent=$1
+  shift
+  purge=
+  case ${1:-} in
+    --purge) purge=1 ;;
+    "") ;;
+    *) die "unknown option: $1" ;;
+  esac
+  "${agent}_uninstall"
+  if [ -n "$purge" ]; then
+    rm -rf "${STATE_DIR:?}/$agent" && echo "Deleted $STATE_DIR/$agent."
+  fi
+}
+
+cmd_status() {
+  echo "$PROG $VERSION"
+  claude_status
+  have rex || { echo "rex:     not on PATH"; return 0; }
+  [ -n "${REX_BLOCK:-}" ] || { echo "pane:    not in a Rex pane"; return 0; }
+  read_tab || { echo "tab:     can't read it from Rex"; return 0; }
+  echo "tab:     $label ($window)"
+  found=
+  for f in "$STATE_DIR"/*/*; do
+    [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$window" ] || continue
+    [ -n "$found" ] || echo "synced sessions in this tab:"
+    found=1
+    a=${f%/*}
+    printf '  %s %s  %s\n' "${a##*/}" "${f##*/}" "$(sed -n 2p "$f")"
+  done
+  [ -n "$found" ] || echo "synced sessions in this tab: none yet"
+}
+
+case ${1:-} in
+  sync) shift && cmd_sync "$@" ;;
+  hook)
+    agent_arg "${2:-}"
+    "${2}_hook"
+    exit 0
+    ;;
+  install) shift && cmd_install "$@" ;;
+  uninstall) shift && cmd_uninstall "$@" ;;
+  status) cmd_status ;;
+  -V | --version) echo "$PROG $VERSION" ;;
+  -h | --help | help) usage ;;
+  "") usage >&2 && exit 2 ;;
+  *) usage >&2 && die "unknown command: $1" ;;
+esac

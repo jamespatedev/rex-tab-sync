@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands in for the rex CLI in tests: one session with one tab. The tab's window ID is in $FAKE_REX/window and its label
+# in $FAKE_REX/label. If $FAKE_REX/down exists, every call fails, like a server that's not running.
+set -eu
+d=$FAKE_REX
+[ ! -e "$d/down" ] || exit 1
+window=$(cat "$d/window")
+case "$1 $2" in
+  "block inspect") jq -cn --arg w "$window" '{block: {window_id: $w}}' ;;
+  "session inspect")
+    jq -cn --arg w "$window" --arg l "$(cat "$d/label")" '{windows: [{window_id: "window:other", label: "other"},
+      {window_id: $w, label: $l}]}'
+    ;;
+  "window rename") [ "$3" = "$window" ] && printf '%s' "$4" >"$d/label" ;;
+  *) exit 2 ;;
+esac
