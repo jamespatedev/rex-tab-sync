@@ -682,7 +682,8 @@ cmd_status() {
   echo "tab:      $label ($window)"
   found=''
   for f in "$STATE_DIR"/*/*; do
-    [ -f "$f" ] && [ "$(sed -n 1p "$f")" = "$window" ] || continue
+    [ -f "$f" ] || continue
+    [ "$(sed -n 1p "$f")" = "$window" ] || continue
     [ -n "$found" ] || echo "synced sessions in this tab:"
     found=1
     a=${f%/*}

@@ -280,7 +280,7 @@ rm "$settings"
 "$bin" install nope 2>/dev/null
 check "unknown agent is an error" "1" "$?"
 out=$("$bin" install gemini 2>&1)
-check "unsupported agent says why" "1:yes" "$?:$(case $out in *"Gemini CLI can't be supported yet"*) echo yes ;; esac)"
+check "unsupported agent says why" "1:yes" "$?:$(printf '%s' "$out" | grep -q "Gemini CLI can't be supported yet" && echo yes)"
 
 # Every agent with an adapter installs, shows in status, and uninstalls cleanly. The plugins' syntax is checked with
 # Node's stripTypeScriptTypes (Node 22.13 or later), if it's there; CI sets REQUIRE_NODE so it must be.
