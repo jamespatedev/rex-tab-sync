@@ -1,0 +1,19 @@
+name: An agent
+description: Support a new agent, or an agent changed and its adapter needs updating.
+labels: [agent]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and its version
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: What changed, or how it could be supported
+      description: >-
+        Links help most: the docs or source for its hooks or plugins, how a session's name is read and set, and the
+        release notes that changed it. README.md's Maintenance section lists what an adapter needs.
+    validations:
+      required: true

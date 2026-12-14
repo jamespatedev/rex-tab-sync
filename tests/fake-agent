@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands in for the goose and crush CLIs in tests (linked under those names): the session commands the hooks use, over
+# one JSON file of sessions, $FAKE_AGENT/sessions.json: [{id, name (goose) or title (crush), user_set_name (goose)}].
+# shellcheck disable=SC2016 # jq, not shell
+set -eu
+db=$FAKE_AGENT/sessions.json
+update() { jq "$@" "$db" >"$db.tmp" && mv "$db.tmp" "$db"; }
+case "$(basename "$0") $*" in
+  "goose session list --format json") cat "$db" ;;
+  "goose session rename --session-id "*) update --arg id "$4" --arg n "$6" \
+    'map(if .id == $id then .name = $n | .user_set_name = true else . end)' ;;
+  "crush session show "*) jq -e --arg id "$3" 'first(.[] | select(.id == $id))' "$db" ;;
+  "crush session rename "*) update --arg id "$3" --arg t "$4" 'map(if .id == $id then .title = $t else . end)' ;;
+  *) exit 2 ;;
+esac

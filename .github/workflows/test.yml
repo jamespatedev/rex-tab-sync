@@ -1,0 +1,50 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "23 9 * * 1" # Mondays: also check that every agent's docs page still loads
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Parse with dash
+        run: for f in bin/rex-tab-sync tests/run.sh tests/fake-rex tests/fake-agent tests/check-agent-docs.sh; do dash -n "$f"; done
+
+      - name: Shellcheck
+        run: shellcheck bin/rex-tab-sync tests/run.sh tests/fake-rex tests/fake-agent tests/check-agent-docs.sh
+
+  # The tests use a fake rex, so no Rex install. macOS's /bin/sh, find and mktemp differ from Linux's (dash, GNU).
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # For checking the generated plugins' syntax (stripTypeScriptTypes needs Node 22.13 or later).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Tests
+        run: REQUIRE_NODE=1 tests/run.sh
+
+  agent-docs:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Every agent's docs page loads
+        run: tests/check-agent-docs.sh

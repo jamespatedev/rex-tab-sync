@@ -4,14 +4,19 @@ version: '3'
 
 tasks:
   test:
-    desc: Run the tests against a fake rex
+    desc: Run the tests against a fake rex and fake agent CLIs
     cmds:
       - tests/run.sh
 
   lint:
     desc: Lint the shell scripts
     cmds:
-      - mise exec shellcheck@latest -- shellcheck bin/rex-tab-sync tests/run.sh tests/fake-rex
+      - mise exec shellcheck@latest -- shellcheck bin/rex-tab-sync tests/run.sh tests/fake-rex tests/fake-agent tests/check-agent-docs.sh
+
+  docs:
+    desc: Check that every agent's docs page still loads (network)
+    cmds:
+      - tests/check-agent-docs.sh
 
   check:
     desc: Lint and test

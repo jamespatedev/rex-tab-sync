@@ -1,0 +1,40 @@
+name: Something doesn't sync
+description: A rename didn't reach the tab or the session, or something else went wrong.
+labels: [bug]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and its version
+      placeholder: the output of `claude --version`, `codex --version`, ...
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and Rex version
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did, what you expected, what happened
+      placeholder: Renamed the tab to "auth", sent a prompt; the session kept its old name.
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `rex-tab-sync status`, run in the pane
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Debug log
+      description: >-
+        Run `rex-tab-sync debug on`, restart the agent, repeat what went wrong, then paste the lines from the log
+        (`status` shows where it is). It holds session IDs and names, so trim anything private. `rex-tab-sync debug off`
+        stops it.
+      render: text
